@@ -68,7 +68,6 @@ public class IR {
             return i;
         }
 
-        //if cond goto Label
         public static Instr branch(String cond, String l) {
             Instr i = new Instr(Op.BRANCH);
             i.a = cond;
@@ -96,8 +95,9 @@ public class IR {
                 case COPY: return dst + " = " + a;
                 case LABEL: return label + ":";
                 case JUMP: return "goto " + label;
-                case BRANCH: return "if " + a + " goto " + label;
+                case BRANCH: return "ifFalse " + a + " goto " + label;
                 case CALL: return dst + " = call " + callName + "/" + argc;
+                case PARAM: return "param " + a;
                 case RET: return "return " + (a == null ? "" : a);
                 case ASSERT: return "assert " + a;
                 case ASSUME: return "assume " + a;
@@ -113,7 +113,10 @@ public class IR {
         public String name;
         public List<Instr> code = new ArrayList<>();
         public int tmpCounter = 0;
-        public String newTmp() { return "t" + (tmpCounter++); }
-        public String newLabel() { return "L" + (tmpCounter++); }
+        public int labelCounter = 0;
+        public List<String> paramNames = new ArrayList<>();
+        public String returnName;
+        public String newTmp() { return "$t" + (tmpCounter++); }
+        public String newLabel() { return "L" + (labelCounter++); }
     }
 }

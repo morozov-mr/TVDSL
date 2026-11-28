@@ -6,21 +6,15 @@ public class CFG {
     public static class Block {
         public String label;
         public List<IR.Instr> instrs = new ArrayList<>();
-        public List<Block> succ = new ArrayList<>(); //исходящие рёбра
-        public List<Block> pred = new ArrayList<>(); //входящие рёбра
-
-        public Block(String l) {
-            label = l;
-        }
-
-        public String toString() {
+        public List<Block> succ = new ArrayList<>();
+        public List<Block> pred = new ArrayList<>();
+        Block(String label) { this.label = label; }
+        @Override public String toString() {
             StringBuilder sb = new StringBuilder(label + ":\n");
-            for (IR.Instr i : instrs)
-                sb.append("  ").append(i).append("\n");
+            for (IR.Instr i : instrs) sb.append("  ").append(i).append("\n");
             if (!succ.isEmpty()) {
                 sb.append("  -> ");
-                for (Block b : succ)
-                    sb.append(b.label).append(" ");
+                for (Block b : succ) sb.append(b.label).append(" ");
                 sb.append("\n");
             }
             return sb.toString();
@@ -28,88 +22,86 @@ public class CFG {
     }
 
     public List<Block> blocks = new ArrayList<>();
-    public Block entry; //entry block
+    public Block entry;
 
     public static CFG build(IR.Program p) {
         CFG cfg = new CFG();
-        // build block
-        List<IR.Instr> code = p.code;
-        Block cur = new Block("B0");
-        cfg.entry = cur;
-        cfg.blocks.add(cur);
-        Map<String, Block> labelToBlock = new HashMap<>();
-        List<IR.Instr> pending = new ArrayList<>();
+        Block current = null;
+        int synthetic = 0;
+        Map<String, Block> labels = new LinkedHashMap<>();
 
-        for (IR.Instr in : code) {
+        for (IR.Instr in : p.code) {
             if (in.op == IR.Op.LABEL) {
-                // new block
-                Block b = new Block(in.label);
-                labelToBlock.put(in.label, b);
-                cfg.blocks.add(b);
-                if (!cur.instrs.isEmpty() || cur == cfg.entry) {
-                    // connect current block with next if there is no jump
-                    boolean endsWithJump = !cur.instrs.isEmpty() &&
-                            (cur.instrs.get(cur.instrs.size() - 1).op == IR.Op.JUMP ||
-                                    cur.instrs.get(cur.instrs.size() - 1).op == IR.Op.BRANCH ||
-                                    cur.instrs.get(cur.instrs.size() - 1).op == IR.Op.RET);
-                    if (!endsWithJump)
-                        cfg.addEdge(cur, b);
+                if (current == null || !endsBlock(current)) {
+                    // A label starts a new block; an unterminated predecessor falls through.
                 }
-                cur = b;
-            } else if (in.op == IR.Op.JUMP || in.op == IR.Op.BRANCH || in.op == IR.Op.RET) {
-                //last instruction
-                cur.instrs.add(in);
-                pending.add(in);
+                current = new Block(in.label);
+                cfg.blocks.add(current);
+                labels.put(in.label, current);
+                current.instrs.add(in);
             } else {
-                cur.instrs.add(in);
+                if (current == null || endsBlock(current)) {
+                    current = new Block("B" + synthetic++);
+                    cfg.blocks.add(current);
+                }
+                current.instrs.add(in);
             }
         }
-        // bind transitions
+        if (cfg.blocks.isEmpty()) {
+            current = new Block("B0");
+            cfg.blocks.add(current);
+        }
+        cfg.entry = cfg.blocks.get(0);
+
         for (int i = 0; i < cfg.blocks.size(); i++) {
             Block b = cfg.blocks.get(i);
-            for (IR.Instr in : b.instrs) {
-                if (in.op == IR.Op.JUMP) {
-                    Block t = labelToBlock.get(in.label);
-                    if (t != null)
-                        cfg.addEdge(b, t);
-                } else if (in.op == IR.Op.BRANCH) {
-                    Block t = labelToBlock.get(in.label);
-                    if (t != null)
-                        cfg.addEdge(b, t);
-                    // next block
-                    if (i + 1 < cfg.blocks.size())
-                        cfg.addEdge(b, cfg.blocks.get(i + 1));
-                }
-            }
-            // if here is no transition in current block then go to next block
-            if (b.succ.isEmpty() && i + 1 < cfg.blocks.size() && !b.instrs.isEmpty()) {
-                IR.Op last = b.instrs.get(b.instrs.size() - 1).op;
-                if (last != IR.Op.JUMP && last != IR.Op.RET) {
-                    cfg.addEdge(b, cfg.blocks.get(i + 1));
-                }
+            IR.Instr last = lastExecutable(b);
+            if (last != null && last.op == IR.Op.JUMP) {
+                Block target = labels.get(last.label);
+                if (target != null) cfg.addEdge(b, target);
+            } else if (last != null && last.op == IR.Op.BRANCH) {
+                Block target = labels.get(last.label);
+                if (target != null) cfg.addEdge(b, target);
+                if (i + 1 < cfg.blocks.size()) cfg.addEdge(b, cfg.blocks.get(i + 1));
+            } else if (last == null || last.op != IR.Op.RET) {
+                if (i + 1 < cfg.blocks.size()) cfg.addEdge(b, cfg.blocks.get(i + 1));
             }
         }
         return cfg;
     }
 
+    private static boolean endsBlock(Block b) {
+        IR.Instr last = lastExecutable(b);
+        return last != null && (last.op == IR.Op.JUMP || last.op == IR.Op.BRANCH || last.op == IR.Op.RET);
+    }
+
+    private static IR.Instr lastExecutable(Block b) {
+        for (int i = b.instrs.size() - 1; i >= 0; i--)
+            if (b.instrs.get(i).op != IR.Op.LABEL) return b.instrs.get(i);
+        return null;
+    }
+
     private void addEdge(Block from, Block to) {
-        if (!from.succ.contains(to))
-            from.succ.add(to);
-        if (!to.pred.contains(from))
-            to.pred.add(from);
+        if (!from.succ.contains(to)) from.succ.add(to);
+        if (!to.pred.contains(from)) to.pred.add(from);
+    }
+
+    public List<IR.Instr> toCode() {
+        List<IR.Instr> result = new ArrayList<>();
+        for (Block b : blocks) result.addAll(b.instrs);
+        return result;
     }
 
     public String toDot() {
         StringBuilder sb = new StringBuilder("digraph CFG {\n");
         for (Block b : blocks) {
-            sb.append("  ").append(b.label).append(" [label=\"").append(b.label).append("\\n");
+            sb.append("  \"").append(b.label).append("\" [label=\"").append(b.label).append("\\n");
             for (int i = 0; i < Math.min(b.instrs.size(), 6); i++)
                 sb.append(b.instrs.get(i).toString().replace("\"", "'")).append("\\l");
             sb.append("\"];\n");
         }
         for (Block b : blocks) for (Block s : b.succ)
-            sb.append("  ").append(b.label).append(" -> ").append(s.label).append(";\n");
-        sb.append("}\n");
-        return sb.toString();
+            sb.append("  \"").append(b.label).append("\" -> \"").append(s.label).append("\";\n");
+        return sb.append("}\n").toString();
     }
 }

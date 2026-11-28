@@ -5,7 +5,6 @@ import java.util.*;
 @SuppressWarnings("unchecked")
 public class IRGenerator {
     private IR.Program prog;
-    private final Set<String> localNames = new HashSet<>();
 
     public List<IR.Program> generate(Map<String, Object> ast) {
         List<IR.Program> out = new ArrayList<>();
@@ -24,14 +23,10 @@ public class IRGenerator {
         List<Map<String, Object>> params = (List<Map<String, Object>>) f.get("params");
         if (params != null)
             for (Map<String, Object> p : params)
-                localNames.add((String) p.get("name"));
+                prog.paramNames.add((String) p.get("name"));
         List<Map<String, Object>> uses = (List<Map<String, Object>>) f.get("uses");
-        if (uses != null)
-            for (Map<String, Object> u : uses)
-                localNames.add((String) u.get("name"));
-        if (returns != null)
-            for (Map<String, Object> r : returns)
-                localNames.add((String) r.get("name"));
+        if (returns != null && !returns.isEmpty())
+            prog.returnName = (String) returns.get(0).get("name");
         genStmt((Map<String, Object>) f.get("body"));
         if (currentRet != null)
             prog.code.add(IR.Instr.ret(currentRet));
