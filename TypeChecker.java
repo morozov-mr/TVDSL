@@ -2,398 +2,266 @@ package org.example;
 
 import java.util.*;
 
-@SuppressWarnings("unchecked")
+import static org.example.Ast.*;
+
 public class TypeChecker {
-    private final List<String> errors;
-    private final Map<String, FunctionInfo> functions = new HashMap<>();
-    private final Map<String, FormulaInfo> formulas = new HashMap<>();
+    private static final String INT = "int";
+    private static final String ARRAY = "int[]";
+    private static final String BOOL = "bool";
+    private static final String ERROR = "error";
 
-    static class Symbol {
-        String name, type;
-        boolean isReadOnly, isInitialized;
-        Symbol(String name, String type, boolean isReadOnly, boolean isInitialized) {
-            this.name = name;
+    private record Signature(List<String> parameters, List<String> results) {}
+
+    private static final class Symbol {
+        String type;
+        final boolean readOnly;
+
+        Symbol(String type, boolean readOnly) {
             this.type = type;
-            this.isReadOnly = isReadOnly;
-            this.isInitialized = isInitialized;
+            this.readOnly = readOnly;
         }
     }
 
-    static class Scope {
-        Scope parent;
-        Map<String, Symbol> symbols = new HashMap<>();
-        Scope(Scope parent) {
-            this.parent = parent;
-        }
-        boolean declare(String name, Symbol sym) {
-            if (symbols.containsKey(name))
-                return false;
-            symbols.put(name, sym);
-            return true;
-        }
-        Symbol resolve(String name) {
-            if (symbols.containsKey(name))
-                return symbols.get(name);
-            if (parent != null)
-                return parent.resolve(name);
-            return null;
-        }
-    }
-
-    static class FunctionInfo {
-        String name;
-        List<String> paramTypes = new ArrayList<>();
-        List<String> returnTypes = new ArrayList<>();
-    }
-
-    static class FormulaInfo {
-        String name;
-        List<String> paramTypes = new ArrayList<>();
-    }
+    private final List<String> errors;
+    private final Map<String, Signature> signatures = new HashMap<>();
 
     public TypeChecker(List<String> errors) {
         this.errors = errors;
     }
 
     public void check(Map<String, Object> ast) {
-        List<Map<String, Object>> funcs = (List<Map<String, Object>>) ast.get("functions");
-        List<Map<String, Object>> forms = (List<Map<String, Object>>) ast.get("formulas");
+        signatures.clear();
+        var functions = children(ast, "functions");
+        var formulas = children(ast, "formulas");
+        for (var function : functions)
+            register(function, types(children(function, "returns")));
+        for (var formula : formulas)
+            register(formula, List.of(BOOL));
+        for (var formula : formulas)
+            checkLogic(child(formula, "body"), parameterScope(formula), true);
+        for (var function : functions)
+            checkFunction(function);
+    }
 
-        if (forms != null) {
-            for (Map<String, Object> f : forms)
-                registerFormula(f);
+    private void register(Map<String, Object> declaration, List<String> resultTypes) {
+        String name = text(declaration, "name");
+        var signature = new Signature(types(children(declaration, "params")), resultTypes);
+        if (signatures.putIfAbsent(name, signature) != null)
+            error(declaration, "Дубликат имени '" + name + "'");
+    }
+
+    private List<String> types(List<Map<String, Object>> declarations) {
+        return declarations.stream().map(declaration -> text(declaration, "varType")).toList();
+    }
+
+    private Map<String, Symbol> parameterScope(Map<String, Object> declaration) {
+        Map<String, Symbol> scope = new LinkedHashMap<>();
+        for (var parameter : children(declaration, "params"))
+            declare(parameter, scope, true);
+        return scope;
+    }
+
+    private void checkFunction(Map<String, Object> function) {
+        var scope = parameterScope(function);
+        checkLogic(child(function, "requires"), scope, true);
+        for (var result : children(function, "returns"))
+            declare(result, scope, false);
+        checkLogic(child(function, "ensures"), scope, true);
+
+        var locals = children(function, "uses");
+        for (var local : locals)
+            declare(local, scope, false);
+        checkStatement(child(function, "body"), scope);
+        for (var local : locals) {
+            String name = text(local, "name");
+            String type = scope.get(name).type;
+            if (type == null)
+                error(local, "Невозможно вывести тип для '" + name + "'");
+            else
+                local.put("resolvedType", type);
         }
-        if (funcs != null) {
-            for (Map<String, Object> f : funcs)
-                registerFunction(f);
-        }
-        if (funcs != null) {
-            for (Map<String, Object> f : funcs)
-                checkFunction(f);
+        Map<String, String> variableTypes = new LinkedHashMap<>();
+        scope.forEach((name, symbol) -> variableTypes.put(name, symbol.type));
+        function.put("variableTypes", variableTypes);
+    }
+
+    private void declare(Map<String, Object> declaration, Map<String, Symbol> scope, boolean readOnly) {
+        String name = text(declaration, "name");
+        if (scope.putIfAbsent(name, new Symbol(text(declaration, "varType"), readOnly)) != null)
+            error(declaration, "Повторное объявление переменной '" + name + "'");
+    }
+
+    private void checkStatement(Map<String, Object> statement, Map<String, Symbol> scope) {
+        if (statement == null) return;
+        switch (text(statement, "type")) {
+            case "Block" -> {
+                for (var nested : children(statement, "statements"))
+                    checkStatement(nested, scope);
+            }
+            case "If" -> {
+                checkLogic(child(statement, "condition"), scope, false);
+                checkStatement(child(statement, "then"), scope);
+                checkStatement(child(statement, "else"), scope);
+            }
+            case "While" -> {
+                checkLogic(child(statement, "condition"), scope, false);
+                checkLogic(child(statement, "invariant"), scope, true);
+                checkStatement(child(statement, "body"), scope);
+            }
+            case "Assert", "Assume" -> checkLogic(child(statement, "predicate"), scope, true);
+            case "Assignment" -> checkAssignment(statement, scope);
+            default -> throw new IllegalStateException("Неизвестный оператор " + statement);
         }
     }
 
-    //function signature check
-    private void registerFormula(Map<String, Object> f) {
-        String name = (String) f.get("name");
-        if (formulas.containsKey(name) || functions.containsKey(name))
-            error(f, "Дубликат имени '" + name + "'");
-        else {
-            FormulaInfo info = new FormulaInfo();
-            info.name = name;
-            List<Map<String, Object>> params = (List<Map<String, Object>>) f.get("params");
-            if (params != null) {
-                for (Map<String, Object> p : params)
-                    info.paramTypes.add((String) p.get("varType"));
-            }
-            formulas.put(name, info);
-        }
-    }
-
-    //function signature check
-    private void registerFunction(Map<String, Object> f) {
-        String name = (String) f.get("name");
-        if (functions.containsKey(name) || formulas.containsKey(name))
-            error(f, "Дубликат имени '" + name + "'");
-        else {
-            FunctionInfo info = new FunctionInfo();
-            info.name = name;
-            List<Map<String, Object>> params = (List<Map<String, Object>>) f.get("params");
-            if (params != null) {
-                for (Map<String, Object> p : params)
-                    info.paramTypes.add((String) p.get("varType"));
-            }
-            List<Map<String, Object>> returns = (List<Map<String, Object>>) f.get("returns");
-            if (returns != null) {
-                for (Map<String, Object> r : returns)
-                    info.returnTypes.add((String) r.get("varType"));
-            }
-            functions.put(name, info);
-        }
-    }
-
-    //inner function scope analysis
-    private void checkFunction(Map<String, Object> f) {
-        Scope paramScope = new Scope(null);
-        List<Map<String, Object>> params = (List<Map<String, Object>>) f.get("params");
-        if (params != null) {
-            for (Map<String, Object> p : params) {
-                String pName = (String) p.get("name");
-                if (!paramScope.declare(pName, new Symbol(pName, (String) p.get("varType"), true, true)))
-                    error(p, "Повторное объявление параметра '" + pName + "'");
-            }
-        }
-
-        if (f.get("requires") != null)
-            checkPredicate((Map<String, Object>) f.get("requires"), paramScope);
-
-        Scope fullScope = new Scope(paramScope);
-        List<Map<String, Object>> returns = (List<Map<String, Object>>) f.get("returns");
-        if (returns != null) {
-            for (Map<String, Object> r : returns) {
-                String rName = (String) r.get("name");
-                if (!fullScope.declare(rName, new Symbol(rName, (String) r.get("varType"), false, false)))
-                    error(r, "Повторное объявление возвращаемой переменной '" + rName + "'");
-            }
-        }
-
-        List<Map<String, Object>> uses = (List<Map<String, Object>>) f.get("uses");
-        if (uses != null) {
-            for (Map<String, Object> u : uses) {
-                String uName = (String) u.get("name");
-                String uType = (String) u.get("varType");
-
-                if (!fullScope.declare(uName, new Symbol(uName, uType, false, true)))
-                    error(u, "Повторное объявление локальной переменной '" + uName + "'");
-            }
-        }
-
-        if (f.get("ensures") != null)
-            checkPredicate((Map<String, Object>) f.get("ensures"), fullScope);
-        Map<String, Object> body = (Map<String, Object>) f.get("body");
-        if (body != null)
-            checkStmt(body, fullScope);
-    }
-
-    private void checkStmt(Map<String, Object> stmt, Scope scope) {
-        if (stmt == null)
-            return;
-        String type = (String) stmt.get("type");
-        switch (type) {
-            case "Block":
-                Scope blockScope = new Scope(scope);
-                List<Map<String, Object>> stmts = (List<Map<String, Object>>) stmt.get("statements");
-                if (stmts != null) {
-                    for (Map<String, Object> s : stmts)
-                        checkStmt(s, blockScope);
-                }
-                break;
-            case "If":
-                checkCondition((Map<String, Object>) stmt.get("condition"), scope);
-                checkStmt((Map<String, Object>) stmt.get("then"), scope);
-                if (stmt.get("else") != null)
-                    checkStmt((Map<String, Object>) stmt.get("else"), scope);
-                break;
-            case "While":
-                checkCondition((Map<String, Object>) stmt.get("condition"), scope);
-                if (stmt.get("invariant") != null)
-                    checkPredicate((Map<String, Object>) stmt.get("invariant"), scope);
-                checkStmt((Map<String, Object>) stmt.get("body"), scope);
-                break;
-            case "Assert": case "Assume":
-                checkPredicate((Map<String, Object>) stmt.get("predicate"), scope);
-                break;
-            case "Assignment":
-                checkAssignment(stmt, scope);
-                break;
-        }
-    }
-
-    private void checkAssignment(Map<String, Object> stmt, Scope scope) {
-        List<Map<String, Object>> targets = (List<Map<String, Object>>) stmt.get("targets");
-        Map<String, Object> value = (Map<String, Object>) stmt.get("value");
-
-        //simple assignment
+    private void checkAssignment(Map<String, Object> statement, Map<String, Symbol> scope) {
+        var targets = children(statement, "targets");
+        var value = child(statement, "value");
         if (targets.size() == 1) {
-            String valType = checkExpr(value, scope);
-            checkAssignTarget(targets.get(0), valType, scope);
-        } else { //tuple assignment
-            if (!"FunctionCall".equals(value.get("type"))) {
-                error(value, "Кортежное присваивание требует вызова функции справа");
-                return;
-            }
-            String fName = (String) value.get("function");
-            FunctionInfo fInfo = functions.get(fName);
-            if (fInfo == null) {
-                error(value, "Вызов неопределенной функции '" + fName + "'");
-                return;
-            }
-            if (fInfo.returnTypes.size() != targets.size())
-                error(value, "Несоответствие числа возвращаемых значений (" + fInfo.returnTypes.size() + ") и целей (" + targets.size() + ")");
-
-            //check assignment target
-            checkCallArgs((List<Map<String, Object>>) value.get("arguments"), fInfo.paramTypes, value, scope);
-            int limit = Math.min(targets.size(), fInfo.returnTypes.size());
-            for (int i = 0; i < limit; i++)
-                checkAssignTarget(targets.get(i), fInfo.returnTypes.get(i), scope);
-        }
-    }
-
-    private void checkAssignTarget(Map<String, Object> target, String valType, Scope scope) {
-        String tType = (String) target.get("type");
-
-        //simple var
-        if ("Variable".equals(tType)) {
-            String name = (String) target.get("name");
-            Symbol sym = scope.resolve(name);
-            if (sym == null) {
-                if ("error".equals(valType))
-                    error(target, "Невозможно вывести тип для '" + name + "'");
-                else
-                    scope.declare(name, new Symbol(name, valType, false, true));
-                target.put("resolvedType", valType);
-            } else {
-                if (sym.isReadOnly)
-                    error(target, "Запись в read-only параметр '" + name + "'");
-
-                if (sym.type == null) {
-                    sym.type = valType;
-                    sym.isInitialized = true;
-                } else {
-                    if (!"error".equals(valType) && !sym.type.equals(valType))
-                        error(target, "Несовпадение типов '" + name + "': " + sym.type + " = " + valType);
-                    else
-                        sym.isInitialized = true;
-                }
-                target.put("resolvedType", sym.type == null ? "error" : sym.type);
-            }
-        } else if ("ArrayAccess".equals(tType)) {
-            //a[i] = v
-            String arrType = checkExpr((Map<String, Object>) target.get("array"), scope);
-            String idxType = checkExpr((Map<String, Object>) target.get("index"), scope);
-            if (!"int[]".equals(arrType) && !"error".equals(arrType))
-                error((Map<String, Object>) target.get("array"), "Ожидался массив int[]");
-            if (!"int".equals(idxType) && !"error".equals(idxType))
-                error((Map<String, Object>) target.get("index"), "Индекс должен быть int");
-            if (!"int".equals(valType) && !"error".equals(valType))
-                error(target, "Элемент массива требует int");
-            target.put("resolvedType", "int");
-        }
-    }
-
-    private String checkExpr(Map<String, Object> expr, Scope scope) {
-        if (expr == null)
-            return "error";
-        String type = (String) expr.get("type");
-        switch (type) {
-            case "IntLiteral":
-                expr.put("resolvedType", "int");
-                return "int";
-            case "BoolLiteral":
-                expr.put("resolvedType", "bool");
-                return "bool";
-            case "Variable":
-                String vName = (String) expr.get("name");
-                Symbol sym = scope.resolve(vName);
-                if (sym == null) {
-                    error(expr, "Необъявленная переменная '" + vName + "'");
-                    return "error";
-                }
-                if (!sym.isInitialized)
-                    error(expr, "Неинициализированная переменная '" + vName + "'");
-                expr.put("resolvedType", sym.type == null ? "error" : sym.type);
-                return sym.type == null ? "error" : sym.type;
-            case "BinaryOp":
-                String lType = checkExpr((Map<String, Object>) expr.get("left"), scope);
-                String rType = checkExpr((Map<String, Object>) expr.get("right"), scope);
-                if (!"int".equals(lType) && !"error".equals(lType))
-                    error((Map<String, Object>) expr.get("left"), "Ожидался int");
-                if (!"int".equals(rType) && !"error".equals(rType))
-                    error((Map<String, Object>) expr.get("right"), "Ожидался int");
-                expr.put("resolvedType", "int");
-                return "int";
-            case "UnaryOp":
-                String oType = checkExpr((Map<String, Object>) expr.get("operand"), scope);
-                if (!"int".equals(oType) && !"error".equals(oType))
-                    error((Map<String, Object>) expr.get("operand"), "Ожидался int");
-                expr.put("resolvedType", "int");
-                return "int";
-            case "ArrayAccess":
-                String aType = checkExpr((Map<String, Object>) expr.get("array"), scope);
-                String iType = checkExpr((Map<String, Object>) expr.get("index"), scope);
-                if (!"int[]".equals(aType) && !"error".equals(aType))
-                    error((Map<String, Object>) expr.get("array"), "Ожидался массив int[]");
-                if (!"int".equals(iType) && !"error".equals(iType))
-                    error((Map<String, Object>) expr.get("index"), "Индекс должен быть int");
-                expr.put("resolvedType", "int");
-                return "int";
-            case "Length":
-                String lenType = checkExpr((Map<String, Object>) expr.get("expression"), scope);
-                if (!"int[]".equals(lenType) && !"error".equals(lenType))
-                    error((Map<String, Object>) expr.get("expression"), "length() требует int[]");
-                expr.put("resolvedType", "int");
-                return "int";
-            case "FunctionCall":
-                String fName = (String) expr.get("function");
-                FunctionInfo fInfo = functions.get(fName);
-                if (fInfo == null) {
-                    error(expr, "Неопределенная функция '" + fName + "'");
-                    return "error";
-                }
-                if (fInfo.returnTypes.size() != 1) {
-                    error(expr, "Множественный возврат недопустим в выражениях");
-                    return "error";
-                }
-                checkCallArgs((List<Map<String, Object>>) expr.get("arguments"), fInfo.paramTypes, expr, scope);
-                expr.put("resolvedType", fInfo.returnTypes.get(0));
-                return fInfo.returnTypes.get(0);
-        }
-        return "error";
-    }
-
-    private void checkCallArgs(List<Map<String, Object>> args, List<String> paramTypes, Map<String, Object> callNode, Scope scope) {
-        if (args.size() != paramTypes.size()) {
-            error(callNode, "Неверное число аргументов: " + paramTypes.size() + " != " + args.size());
+            assign(targets.getFirst(), checkExpression(value, scope), scope);
             return;
         }
-        for (int i = 0; i < args.size(); i++) {
-            String aType = checkExpr(args.get(i), scope);
-            if (!"error".equals(aType) && !paramTypes.get(i).equals(aType))
-                error(args.get(i), "Тип аргумента: " + paramTypes.get(i) + " != " + aType);
+        var signature = checkCall(value, scope, false);
+        if (signature == null) return;
+        if (signature.results.size() != targets.size()) {
+            error(value, "Число результатов: ожидается " + targets.size() + ", получено " + signature.results.size());
+            return;
         }
+        for (int i = 0; i < targets.size(); i++)
+            assign(targets.get(i), signature.results.get(i), scope);
     }
 
-    private void checkCondition(Map<String, Object> cond, Scope scope) {
-        if (cond == null)
-            return;
-        String type = (String) cond.get("type");
-        if ("BinaryOp".equals(type)) {
-            String op = (String) cond.get("operator");
-            if (op.equals("and") || op.equals("or") || op.equals("->")) {
-                checkCondition((Map<String, Object>) cond.get("left"), scope);
-                checkCondition((Map<String, Object>) cond.get("right"), scope);
-            } else {
-                String lType = checkExpr((Map<String, Object>) cond.get("left"), scope);
-                String rType = checkExpr((Map<String, Object>) cond.get("right"), scope);
-                if (!"int".equals(lType) && !"error".equals(lType))
-                    error((Map<String, Object>) cond.get("left"), "Сравнение требует int");
-                if (!"int".equals(rType) && !"error".equals(rType))
-                    error((Map<String, Object>) cond.get("right"), "Сравнение требует int");
+    private void assign(Map<String, Object> target, String type, Map<String, Symbol> scope) {
+        String name = text(target, "name");
+        Symbol symbol = scope.computeIfAbsent(name, ignored -> new Symbol(null, false));
+        if (symbol.readOnly)
+            error(target, "Запись в параметр '" + name + "'");
+        if (!ERROR.equals(type)) {
+            if (symbol.type == null)
+                symbol.type = type;
+            else
+                requireType(target, symbol.type, type);
+        }
+        target.put("resolvedType", symbol.type == null ? ERROR : symbol.type);
+    }
+
+    private String checkExpression(Map<String, Object> expression, Map<String, Symbol> scope) {
+        String type = switch (text(expression, "type")) {
+            case "IntLiteral" -> INT;
+            case "Variable" -> variableType(expression, scope);
+            case "UnaryOp" -> {
+                checkType(child(expression, "operand"), INT, scope);
+                yield INT;
             }
-        } else if ("UnaryOp".equals(type) && "not".equals(cond.get("operator")))
-            checkCondition((Map<String, Object>) cond.get("operand"), scope);
-        else if (!"BoolLiteral".equals(type)) error(cond, "Ожидалось логическое условие");
-        cond.put("resolvedType", "bool");
+            case "BinaryOp" -> {
+                checkType(child(expression, "left"), INT, scope);
+                checkType(child(expression, "right"), INT, scope);
+                yield INT;
+            }
+            case "Length" -> {
+                checkType(child(expression, "expression"), ARRAY, scope);
+                yield INT;
+            }
+            case "ArrayAccess" -> {
+                checkType(child(expression, "array"), ARRAY, scope);
+                checkType(child(expression, "index"), INT, scope);
+                yield INT;
+            }
+            case "ArrayUpdate" -> {
+                checkType(child(expression, "array"), ARRAY, scope);
+                checkType(child(expression, "index"), INT, scope);
+                checkType(child(expression, "value"), INT, scope);
+                yield ARRAY;
+            }
+            case "FunctionCall" -> {
+                Signature signature = checkCall(expression, scope, false);
+                if (signature == null) yield ERROR;
+                if (signature.results.size() != 1) {
+                    error(expression, "Множественный возврат требует кортежного присваивания");
+                    yield ERROR;
+                }
+                yield signature.results.getFirst();
+            }
+            default -> throw new IllegalStateException("Неизвестное выражение " + expression);
+        };
+        expression.put("resolvedType", type);
+        return type;
     }
 
-    private void checkPredicate(Map<String, Object> pred, Scope scope) {
-        if (pred == null)
-            return;
-        String type = (String) pred.get("type");
-        if ("Quantifier".equals(type)) {
-            Scope qScope = new Scope(scope);
-            Map<String, Object> param = (Map<String, Object>) pred.get("param");
-            String pName = (String) param.get("name");
-            qScope.declare(pName, new Symbol(pName, (String) param.get("varType"), true, true));
-            checkPredicate((Map<String, Object>) pred.get("body"), qScope);
-        } else if ("FunctionCall".equals(type)) {
-            String fName = (String) pred.get("function");
-            FormulaInfo fInfo = formulas.get(fName);
-            if (fInfo == null)
-                error(pred, "Неопределенная формула '" + fName + "'");
-            else checkCallArgs((List<Map<String, Object>>)
-                    pred.get("arguments"), fInfo.paramTypes, pred, scope);
-        } else
-            checkCondition(pred, scope);
-        pred.put("resolvedType", "bool");
+    private String variableType(Map<String, Object> expression, Map<String, Symbol> scope) {
+        String name = text(expression, "name");
+        Symbol symbol = scope.get(name);
+        if (symbol == null)
+            error(expression, "Необъявленная переменная '" + name + "'");
+        else if (symbol.type == null)
+            error(expression, "Не выведен тип переменной '" + name + "'");
+        else
+            return symbol.type;
+        return ERROR;
+    }
+
+    private void checkType(Map<String, Object> expression, String expected, Map<String, Symbol> scope) {
+        if (ARRAY.equals(expected) && "Variable".equals(text(expression, "type"))) {
+            Symbol symbol = scope.get(text(expression, "name"));
+            if (symbol != null && symbol.type == null)
+                symbol.type = ARRAY;
+        }
+        requireType(expression, expected, checkExpression(expression, scope));
+    }
+
+    private void requireType(Map<String, Object> node, String expected, String actual) {
+        if (!ERROR.equals(actual) && !expected.equals(actual))
+            error(node, "Ожидается " + expected + ", получено " + actual);
+    }
+
+    private Signature checkCall(Map<String, Object> call, Map<String, Symbol> scope, boolean formula) {
+        String name = text(call, "function");
+        Signature signature = signatures.get(name);
+        if (signature == null || formula != signature.results.equals(List.of(BOOL))) {
+            error(call, (formula ? "Неопределённая формула '" : "Неопределённая функция '") + name + "'");
+            return null;
+        }
+        var arguments = children(call, "arguments");
+        if (arguments.size() != signature.parameters.size()) {
+            error(call, "Число аргументов: ожидается " + signature.parameters.size() + ", получено " + arguments.size());
+            return null;
+        }
+        for (int i = 0; i < arguments.size(); i++)
+            checkType(arguments.get(i), signature.parameters.get(i), scope);
+        return signature;
+    }
+
+    private void checkLogic(Map<String, Object> expression, Map<String, Symbol> scope, boolean predicate) {
+        if (expression == null) return;
+        switch (text(expression, "type")) {
+            case "BoolLiteral" -> {}
+            case "BinaryOp" -> {
+                var left = child(expression, "left");
+                var right = child(expression, "right");
+                switch (text(expression, "operator")) {
+                    case "and", "or", "->" -> {
+                        checkLogic(left, scope, predicate);
+                        checkLogic(right, scope, predicate);
+                    }
+                    default -> {
+                        checkType(left, INT, scope);
+                        checkType(right, INT, scope);
+                    }
+                }
+            }
+            case "UnaryOp" -> checkLogic(child(expression, "operand"), scope, predicate);
+            case "Quantifier" -> {
+                var nested = new LinkedHashMap<>(scope);
+                declare(child(expression, "param"), nested, true);
+                checkLogic(child(expression, "body"), nested, true);
+            }
+            case "FormulaRef" -> checkCall(expression, scope, true);
+            default -> error(expression, predicate ? "Ожидался предикат" : "Ожидалось условие");
+        }
+        expression.put("resolvedType", BOOL);
     }
 
     private void error(Map<String, Object> node, String message) {
-        Integer line = (Integer) node.get("line");
-        Integer col = (Integer) node.get("col");
-        if (line != null && col != null)
-            errors.add("Ошибка типизации на " + line + ":" + col + " - " + message);
-        else
-            errors.add("Ошибка типизации: " + message);
+        errors.add(node.get("line") + ":" + node.get("col") + ": " + message);
     }
 }

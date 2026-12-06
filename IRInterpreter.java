@@ -11,16 +11,22 @@ public class IRInterpreter {
     }
 
     public long run(String function, long... args) {
-        return invoke(function,args,0);
+        List<Long> results = runResults(function, args);
+        return results.isEmpty() ? 0 : results.getFirst();
     }
 
-    private long invoke(String name,long[] args,int depth) {
+    public List<Long> runResults(String function, long... args) {
+        return invoke(function, args, 0);
+    }
+
+    private List<Long> invoke(String name,long[] args,int depth) {
         if(depth>128) throw new IllegalStateException("Слишком глубокая рекурсия: "+name);
         IR.Program p=functions.get(name);
         if(p==null) throw new IllegalStateException("Неизвестная функция: "+name);
         Map<String,Long> vars=new HashMap<>();
+        Map<String,List<Long>> callResults = new HashMap<>();
         for(int i=0;i<p.paramNames.size();i++)
-            vars.put(p.paramNames.get(i),i<args.length?args[i]:0L);
+            vars.put(p.paramNames.get(i),i<args.length?(long)(int)args[i]:0L);
         Map<String,Integer> labels=new HashMap<>();
         for(int i=0;i<p.code.size();i++)
             if(p.code.get(i).op==IR.Op.LABEL) labels.put(p.code.get(i).label,i);
@@ -34,11 +40,11 @@ public class IRInterpreter {
                 case LABEL: pc++; break;
                 case CONST: vars.put(in.dst,in.iconst); pc++; break;
                 case COPY: vars.put(in.dst,a); pc++; break;
-                case ADD: vars.put(in.dst,a+b); pc++; break;
-                case SUB: vars.put(in.dst,a-b); pc++; break;
-                case MUL: vars.put(in.dst,a*b); pc++; break;
-                case DIV: if(b==0) throw new ArithmeticException("Деление на ноль"); vars.put(in.dst,a/b); pc++; break;
-                case NEG: vars.put(in.dst,-a); pc++; break;
+                case ADD: vars.put(in.dst,(long)(int)(a+b)); pc++; break;
+                case SUB: vars.put(in.dst,(long)(int)(a-b)); pc++; break;
+                case MUL: vars.put(in.dst,(long)(int)(a*b)); pc++; break;
+                case DIV: if(b==0) throw new ArithmeticException("Деление на ноль"); vars.put(in.dst,(long)(int)(a/b)); pc++; break;
+                case NEG: vars.put(in.dst,(long)(int)(-a)); pc++; break;
                 case NOT: vars.put(in.dst,a==0?1L:0L); pc++; break;
                 case EQ: result=a==b?1:0; vars.put(in.dst,result); pc++; break;
                 case NE: result=a!=b?1:0; vars.put(in.dst,result); pc++; break;
@@ -58,8 +64,10 @@ public class IRInterpreter {
                     long[] callArgs=new long[pendingParams.size()];
                     for(int i=0;i<callArgs.length;i++) callArgs[i]=pendingParams.get(i);
                     pendingParams.clear();
-                    vars.put(in.dst,invoke(in.callName,callArgs,depth+1)); pc++; break;
-                case RET: return in.a==null?0:value(vars,in.a);
+                    callResults.put(in.dst, invoke(in.callName, callArgs, depth+1)); pc++; break;
+                case CALL_RESULT:
+                    vars.put(in.dst, callResults.get(in.a).get(in.resultIndex)); pc++; break;
+                case RET: return in.returnValues.stream().map(resultName -> value(vars, resultName)).toList();
                 case ASSERT: if(a==0) throw new AssertionError("IR assert failed"); pc++; break;
                 case ASSUME: pc++; break;
                 case ARRAY_GET: case ARRAY_SET: case LENGTH:
@@ -67,7 +75,7 @@ public class IRInterpreter {
                 default: throw new IllegalStateException("Неизвестная инструкция: "+in.op);
             }
         }
-        return p.returnName==null?0:value(vars,p.returnName);
+        return p.returnNames.stream().map(resultName -> value(vars, resultName)).toList();
     }
 
     private int target(Map<String,Integer> labels,String label) {

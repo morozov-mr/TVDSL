@@ -39,7 +39,7 @@ public class Optimizer {
             }
 
             if (in.op == IR.Op.COPY) {
-                if (ca != null) replacement = makeConst(in.dst, ca);
+                if (constantPropagation && ca != null) replacement = makeConst(in.dst, ca);
                 constants.remove(in.dst);
                 if (ca != null) constants.put(in.dst, ca);
             } else if (constantPropagation && in.dst != null) {
@@ -82,7 +82,7 @@ public class Optimizer {
         if (a == null) return null;
         long x = a.value, y = b == null ? 0 : b.value, z;
         switch (in.op) {
-            case NEG: return a.bool ? null : new Constant(-x, false);
+            case NEG: return a.bool ? null : new Constant((int) (-x), false);
             case NOT: return new Constant(x == 0 ? 1 : 0, true);
             default: break;
         }
@@ -101,7 +101,7 @@ public class Optimizer {
             case IMPLIES: z=(x==0 || y!=0)?1:0; return new Constant(z,true);
             default: return null;
         }
-        return new Constant(z, false);
+        return new Constant((int) z, false);
     }
 
     private IR.Instr simplify(IR.Instr in, Constant a, Constant b) {
@@ -138,7 +138,8 @@ public class Optimizer {
             if (in.op == IR.Op.LABEL || in.op == IR.Op.JUMP || in.op == IR.Op.BRANCH || in.op == IR.Op.RET)
                 continue;
             if (in.op == IR.Op.COPY || in.op == IR.Op.CONST || in.op == IR.Op.CALL ||
-                    in.op == IR.Op.ARRAY_GET || in.op == IR.Op.ARRAY_SET || in.op == IR.Op.PARAM) {
+                    in.op == IR.Op.CALL_RESULT || in.op == IR.Op.ARRAY_GET ||
+                    in.op == IR.Op.ARRAY_SET || in.op == IR.Op.PARAM) {
                 expressions.clear();
                 continue;
             }
@@ -165,15 +166,14 @@ public class Optimizer {
         do {
             Set<String> used = new HashSet<>();
             for (CFG.Block b : cfg.blocks) for (IR.Instr in : b.instrs) {
-                if (in.a != null) used.add(in.a);
-                if (in.b != null) used.add(in.b);
+                used.addAll(in.operands());
             }
             changed=false;
             for (CFG.Block b : cfg.blocks) {
                 for (int i=b.instrs.size()-1; i>=0; i--) {
                     IR.Instr in=b.instrs.get(i);
                     if (in.dst != null && in.dst.startsWith("$t") && !used.contains(in.dst)
-                            && !hasSideEffects(in)) {
+                            && !mustExecute(in)) {
                         b.instrs.remove(i); eliminated++; changed=true;
                     }
                 }
@@ -181,9 +181,11 @@ public class Optimizer {
         } while(changed);
     }
 
-    private boolean hasSideEffects(IR.Instr in) {
+    private boolean mustExecute(IR.Instr in) {
         switch(in.op) {
             case CALL: case RET: case ARRAY_SET: case ASSERT: case ASSUME:
+            // These operations can fail even when their result is unused.
+            case DIV: case ARRAY_GET: case LENGTH:
             case JUMP: case BRANCH: case LABEL: case PARAM: return true;
             default: return false;
         }

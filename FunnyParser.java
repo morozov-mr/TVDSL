@@ -1,5 +1,6 @@
 package org.example;
 
+import java.math.BigInteger;
 import java.util.*;
 
 public class FunnyParser {
@@ -283,8 +284,22 @@ public class FunnyParser {
         expect(TokenType.ASSIGN, "Ожидалось '='");
 
         Map<String, Object> val;
-        if (targets.size() > 1) val = parseFunctionCallExpr();
-        else val = parseExpr();
+        if (targets.size() > 1) {
+            if (targets.stream().anyMatch(target -> "ArrayAccess".equals(target.get("type"))))
+                throw new ParseException(start, "Цели кортежного присваивания должны быть переменными");
+            val = parseFunctionCallExpr();
+        } else {
+            val = parseExpr();
+            Map<String, Object> target = targets.getFirst();
+            if ("ArrayAccess".equals(target.get("type"))) {
+                Map<String, Object> update = node("ArrayUpdate", start);
+                update.put("array", target.get("array"));
+                update.put("index", target.get("index"));
+                update.put("value", val);
+                targets.set(0, new LinkedHashMap<>(Ast.child(target, "array")));
+                val = update;
+            }
+        }
         expect(TokenType.SEMICOLON, "Ожидалась ';'");
 
         Map<String, Object> n = node("Assignment", start);
@@ -350,7 +365,7 @@ public class FunnyParser {
         if (match(TokenType.INT_LIT)) {
             Token t = tokens.get(pos - 1);
             Map<String, Object> n = node("IntLiteral", t);
-            n.put("value", Integer.parseInt(t.lexeme));
+            n.put("value", new BigInteger(t.lexeme));
             return n;
         }
         if (match(TokenType.KW_TRUE)) {
@@ -494,10 +509,17 @@ public class FunnyParser {
             n.put("value", false);
             return n;
         }
-        if (match(TokenType.LPAREN)) {
-            Map<String, Object> cond = parseCondition();
-            expect(TokenType.RPAREN, "Ожидалось ')'");
-            return cond;
+        if (check(TokenType.LPAREN)) {
+            int start = pos;
+            try {
+                return parseComparison();
+            } catch (ParseException e) {
+                pos = start;
+                advance();
+                Map<String, Object> cond = parseCondition();
+                expect(TokenType.RPAREN, "Ожидалось ')'");
+                return cond;
+            }
         }
         return parseComparison();
     }
@@ -581,18 +603,28 @@ public class FunnyParser {
             n.put("value", false);
             return n;
         }
-        if (match(TokenType.LPAREN)) {
-            Map<String, Object> pred = parsePredicate();
-            expect(TokenType.RPAREN, "Ожидалось ')'");
-            return pred;
+        if (check(TokenType.LPAREN)) {
+            int start = pos;
+            try {
+                return parseComparison();
+            } catch (ParseException e) {
+                pos = start;
+                advance();
+                Map<String, Object> pred = parsePredicate();
+                expect(TokenType.RPAREN, "Ожидалось ')'");
+                return pred;
+            }
         }
         if (check(TokenType.KW_FORALL) || check(TokenType.KW_EXISTS))
             return parseQuantifier();
-        if (check(TokenType.IDENT)) {
-            if (pos + 1 < tokens.size() && tokens.get(pos + 1).type == TokenType.LPAREN)
-                return parseFormulaRef();
-            else
+        if (check(TokenType.IDENT) && pos + 1 < tokens.size() && tokens.get(pos + 1).type == TokenType.LPAREN) {
+            int start = pos;
+            try {
                 return parseComparison();
+            } catch (ParseException e) {
+                pos = start;
+                return parseFormulaRef();
+            }
         }
         return parseComparison();
     }
@@ -619,7 +651,7 @@ public class FunnyParser {
                 args.add(parseExpr());
         }
         expect(TokenType.RPAREN, "Ожидалось ')'");
-        Map<String, Object> n = node("FunctionCall", name);
+        Map<String, Object> n = node("FormulaRef", name);
         n.put("function", name.lexeme);
         n.put("arguments", args);
         return n;

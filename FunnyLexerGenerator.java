@@ -3,14 +3,23 @@ package org.example;
 import java.util.*;
 
 public class FunnyLexerGenerator {
+    private static final int ASCII_SIZE = 128;
+    private static final int ARROW = ASCII_SIZE;
+    private static final int OTHER = ARROW + 1;
+    private static final int ALPHABET_SIZE = OTHER + 1;
+
+    private static int alphabetIndex(char c) {
+        return c < ASCII_SIZE ? c : c == '→' ? ARROW : OTHER;
+    }
+
     static class NFAState {
         static int globalId = 0;
         int id = globalId++;
-        List<NFAState>[] trans = new List[128];
+        List<NFAState>[] trans = new List[ALPHABET_SIZE];
         List<NFAState> epsilons = new ArrayList<>();
         TokenType accept = null;
 
-        void addTransition(char c, NFAState next) {
+        void addTransition(int c, NFAState next) {
             if (trans[c] == null)
                 trans[c] = new ArrayList<>();
             trans[c].add(next);
@@ -29,14 +38,14 @@ public class FunnyLexerGenerator {
     public static class DFAState {
         public static int globalId = 0;
         public int id = globalId++;
-        public DFAState[] trans = new DFAState[128];
+        public DFAState[] trans = new DFAState[ALPHABET_SIZE];
         public TokenType accept = null;
         public Set<NFAState> nfaStates = new HashSet<>();
     }
 
     static NFA fromChar(char c) {
         NFAState s = new NFAState(), e = new NFAState();
-        s.addTransition(c, e);
+        s.addTransition(alphabetIndex(c), e);
         return new NFA(s, e);
     }
 
@@ -56,8 +65,8 @@ public class FunnyLexerGenerator {
 
     static NFA notChar(char exclude) {
         NFAState s = new NFAState(), e = new NFAState();
-        for (char c = 0; c < 128; c++) {
-            if (c != exclude)
+        for (int c = 0; c < ALPHABET_SIZE; c++) {
+            if (c != alphabetIndex(exclude))
                 s.addTransition(c, e);
         }
         return new NFA(s, e);
@@ -112,6 +121,7 @@ public class FunnyLexerGenerator {
         tokens.add(bind(fromString("<="), TokenType.LESS_EQ));
         tokens.add(bind(fromString(">="), TokenType.GREATER_EQ));
         tokens.add(bind(fromString("->"), TokenType.IMPLIES));
+        tokens.add(bind(fromString("→"), TokenType.IMPLIES));
         tokens.add(bind(fromString("=>"), TokenType.DEF_ARROW));
 
         tokens.add(bind(fromString("("), TokenType.LPAREN));
@@ -181,7 +191,7 @@ public class FunnyLexerGenerator {
         queue.add(startDFA);
         while (!queue.isEmpty()) {
             DFAState current = queue.poll();
-            for (char c = 0; c < 128; c++) {
+            for (int c = 0; c < ALPHABET_SIZE; c++) {
                 Set<NFAState> moveSet = new HashSet<>();
                 for (NFAState ns : current.nfaStates) {
                     if (ns.trans[c] != null)
@@ -217,11 +227,11 @@ public class FunnyLexerGenerator {
     static DFAState minimizeDFA(List<DFAState> dfaStates, DFAState startState, List<DFAState> minDfaStatesOut) {
         DFAState trap = new DFAState();
         trap.accept = TokenType.ERROR;
-        for (char c = 0; c < 128; c++)
+        for (int c = 0; c < ALPHABET_SIZE; c++)
             trap.trans[c] = trap;
         dfaStates.add(trap);
         for (DFAState d : dfaStates) {
-            for (char c = 0; c < 128; c++) {
+            for (int c = 0; c < ALPHABET_SIZE; c++) {
                 if (d.trans[c] == null)
                     d.trans[c] = trap;
             }
@@ -240,7 +250,7 @@ public class FunnyLexerGenerator {
         Queue<Set<DFAState>> W = new LinkedList<>(P);
         while (!W.isEmpty()) {
             Set<DFAState> A = W.poll();
-            for (char c = 0; c < 128; c++) {
+            for (int c = 0; c < ALPHABET_SIZE; c++) {
                 Set<DFAState> X = new HashSet<>();
                 for (DFAState d : dfaStates) {
                     if (A.contains(d.trans[c]))
@@ -283,7 +293,7 @@ public class FunnyLexerGenerator {
         for (Set<DFAState> partition : P) {
             DFAState m = pToMin.get(partition);
             DFAState oldRep = partition.iterator().next();
-            for (char c = 0; c < 128; c++) {
+            for (int c = 0; c < ALPHABET_SIZE; c++) {
                 for (Set<DFAState> pTarget : P) {
                     if (pTarget.contains(oldRep.trans[c])) {
                         m.trans[c] = pToMin.get(pTarget);
@@ -312,10 +322,7 @@ public class FunnyLexerGenerator {
             TokenType lastAcceptToken = null;
             int i = pos;
             while (i < input.length()) {
-                char c = input.charAt(i);
-                if (c > 127)
-                    break;
-                curr = curr.trans[c];
+                curr = curr.trans[alphabetIndex(input.charAt(i))];
                 if (curr.accept == TokenType.ERROR)
                     break;
                 if (curr.accept != null) {

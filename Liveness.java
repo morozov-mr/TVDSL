@@ -13,10 +13,8 @@ public class Liveness {
         for (CFG.Block b : cfg.blocks) {
             Set<String> u=new HashSet<>(), d=new HashSet<>();
             for (IR.Instr in : b.instrs) {
-                for (String operand : operands(in))
+                for (String operand : in.operands())
                     if (!d.contains(operand)) u.add(operand);
-                if (in.op == IR.Op.ARRAY_SET && in.dst != null && !d.contains(in.dst))
-                    u.add(in.dst);
                 if (definesDestination(in)) d.add(in.dst);
             }
             use.put(b,u); def.put(b,d);
@@ -37,14 +35,8 @@ public class Liveness {
         } while(changed);
     }
 
-    private List<String> operands(IR.Instr in) {
-        List<String> result=new ArrayList<>();
-        if (in.a!=null) result.add(in.a);
-        if (in.b!=null) result.add(in.b);
-        return result;
-    }
     private boolean definesDestination(IR.Instr in) {
-        return in.dst!=null && in.op!=IR.Op.ARRAY_SET;
+        return in.dst!=null;
     }
 
     public Map<String, Set<String>> conflictGraph(CFG cfg) {
@@ -58,8 +50,7 @@ public class Liveness {
                     for (String v:live) if (!v.equals(in.dst)) addEdge(graph,in.dst,v);
                     live.remove(in.dst);
                 }
-                live.addAll(operands(in));
-                if (in.op == IR.Op.ARRAY_SET && in.dst != null) live.add(in.dst);
+                live.addAll(in.operands());
             }
         }
         return graph;

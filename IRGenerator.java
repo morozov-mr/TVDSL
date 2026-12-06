@@ -19,19 +19,15 @@ public class IRGenerator {
         prog = new IR.Program();
         prog.name = (String) f.get("name");
         List<Map<String, Object>> returns = (List<Map<String, Object>>) f.get("returns");
-        String currentRet = returns != null && !returns.isEmpty() ? (String) returns.get(0).get("name") : null;
         List<Map<String, Object>> params = (List<Map<String, Object>>) f.get("params");
         if (params != null)
             for (Map<String, Object> p : params)
                 prog.paramNames.add((String) p.get("name"));
-        List<Map<String, Object>> uses = (List<Map<String, Object>>) f.get("uses");
-        if (returns != null && !returns.isEmpty())
-            prog.returnName = (String) returns.get(0).get("name");
+        if (returns != null)
+            for (Map<String, Object> r : returns)
+                prog.returnNames.add((String) r.get("name"));
         genStmt((Map<String, Object>) f.get("body"));
-        if (currentRet != null)
-            prog.code.add(IR.Instr.ret(currentRet));
-        else
-            prog.code.add(IR.Instr.ret(null));
+        prog.code.add(IR.Instr.ret(prog.returnNames));
         return prog;
     }
 
@@ -42,7 +38,7 @@ public class IRGenerator {
         switch (t) {
             case "IntLiteral": {
                 String d = prog.newTmp();
-                prog.code.add(IR.Instr.constInt(d, ((Number) e.get("value")).longValue()));
+                prog.code.add(IR.Instr.constInt(d, ((Number) e.get("value")).intValue()));
                 return d;
             }
             case "BoolLiteral": {
@@ -87,22 +83,30 @@ public class IRGenerator {
                 return d;
             }
             case "FunctionCall": {
-                List<Map<String, Object>> args = (List<Map<String, Object>>) e.get("arguments");
-                List<String> argVals = new ArrayList<>();
-                if (args != null)
-                    for (Map<String, Object> a : args)
-                        argVals.add(genExpr(a));
-                for (String av : argVals) {
-                    IR.Instr p = new IR.Instr(IR.Op.PARAM);
-                    p.a = av;
-                    prog.code.add(p);
-                }
-                String d = prog.newTmp();
-                prog.code.add(IR.Instr.call(d, (String) e.get("function"), argVals.size()));
-                return d;
+                return genCallResult(genCall(e), 0);
             }
         }
         return null;
+    }
+
+    private String genCall(Map<String, Object> call) {
+        List<Map<String, Object>> args = (List<Map<String, Object>>) call.get("arguments");
+        List<String> argVals = new ArrayList<>();
+        if (args != null)
+            for (Map<String, Object> arg : args)
+                argVals.add(genExpr(arg));
+        for (String value : argVals) {
+            prog.code.add(IR.Instr.un(IR.Op.PARAM, null, value));
+        }
+        String tuple = prog.newTmp();
+        prog.code.add(IR.Instr.call(tuple, (String) call.get("function"), argVals.size()));
+        return tuple;
+    }
+
+    private String genCallResult(String tuple, int index) {
+        String result = prog.newTmp();
+        prog.code.add(IR.Instr.callResult(result, tuple, index));
+        return result;
     }
 
     private IR.Op mapBin(String op) {
@@ -138,18 +142,19 @@ public class IRGenerator {
             case "Assignment": {
                 List<Map<String, Object>> targets = (List<Map<String, Object>>) s.get("targets");
                 Map<String, Object> val = (Map<String, Object>) s.get("value");
-                String v = genExpr(val);
                 if (targets.size() == 1) {
-                    genAssignTarget(targets.getFirst(), v);
-                } else {
-                    for (Map<String, Object> target : targets) {
-                        String tmp = prog.newTmp();
-                        IR.Instr cp = new IR.Instr(IR.Op.COPY);
-                        cp.dst = tmp;
-                        cp.a = v;
-                        prog.code.add(cp);
-                        genAssignTarget(target, tmp);
+                    if ("ArrayUpdate".equals(val.get("type"))) {
+                        String array = (String) targets.getFirst().get("name");
+                        String index = genExpr(Ast.child(val, "index"));
+                        String element = genExpr(Ast.child(val, "value"));
+                        prog.code.add(IR.Instr.bin(IR.Op.ARRAY_SET, array, index, element));
+                    } else {
+                        genAssignTarget(targets.getFirst(), genExpr(val));
                     }
+                } else {
+                    String tuple = genCall(val);
+                    for (int i = 0; i < targets.size(); i++)
+                        genAssignTarget(targets.get(i), genCallResult(tuple, i));
                 }
                 break;
             }
@@ -178,7 +183,9 @@ public class IRGenerator {
                 break;
             }
             case "Assert": case "Assume": {
-                String a = genExpr((Map<String, Object>) s.get("predicate"));
+                Map<String, Object> predicate = Ast.child(s, "predicate");
+                if (!isExecutablePredicate(predicate)) break;
+                String a = genExpr(predicate);
                 IR.Instr i = new IR.Instr(t.equals("Assert") ? IR.Op.ASSERT : IR.Op.ASSUME);
                 i.a = a;
                 prog.code.add(i);
@@ -187,21 +194,17 @@ public class IRGenerator {
         }
     }
 
+    private boolean isExecutablePredicate(Map<String, Object> expr) {
+        return switch (Ast.text(expr, "type")) {
+            case "FormulaRef", "Quantifier" -> false;
+            case "BinaryOp" -> isExecutablePredicate(Ast.child(expr, "left"))
+                    && isExecutablePredicate(Ast.child(expr, "right"));
+            case "UnaryOp" -> isExecutablePredicate(Ast.child(expr, "operand"));
+            default -> true;
+        };
+    }
+
     private void genAssignTarget(Map<String, Object> target, String v) {
-        String tt = (String) target.get("type");
-        if ("Variable".equals(tt)) {
-            IR.Instr i = new IR.Instr(IR.Op.COPY);
-            i.dst = (String) target.get("name");
-            i.a = v;
-            prog.code.add(i);
-        } else if ("ArrayAccess".equals(tt)) {
-            String arr = (String) ((Map<String, Object>) target.get("array")).get("name");
-            String idx = genExpr((Map<String, Object>) target.get("index"));
-            IR.Instr i = new IR.Instr(IR.Op.ARRAY_SET);
-            i.dst = arr;
-            i.a = idx;
-            i.b = v;
-            prog.code.add(i);
-        }
+        prog.code.add(IR.Instr.un(IR.Op.COPY, (String) target.get("name"), v));
     }
 }
