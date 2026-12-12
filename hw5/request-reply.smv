@@ -1,0 +1,25 @@
+MODULE main
+FROZENVAR
+  allow_wait : boolean;
+VAR
+  phase : {idle, request, ack, error};
+ASSIGN
+  init(phase) := idle;
+  next(phase) := case
+    phase = idle                 : request;
+    phase = request & allow_wait : {request, ack};
+    phase = request              : ack;
+    phase = ack                  : idle;
+    TRUE                         : error;
+  esac;
+
+-- Safety: the protocol never enters the error state.
+LTLSPEC NAME no_error := G (phase != error);
+-- Safety: leaving idle starts a request, never a spontaneous acknowledgement.
+LTLSPEC NAME starts_with_request := G ((phase = idle) -> X (phase = request));
+-- Safety: an acknowledgement clears the outstanding request.
+LTLSPEC NAME ack_resets := G ((phase = ack) -> X (phase = idle));
+-- Liveness: every outstanding request eventually receives an acknowledgement.
+LTLSPEC NAME eventual_ack := G ((phase = request) -> F (phase = ack));
+-- CTL: every reachable request state has at least one path to acknowledgement.
+CTLSPEC NAME ack_possible := AG ((phase = request) -> EF (phase = ack));

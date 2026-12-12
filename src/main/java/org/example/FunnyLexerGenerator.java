@@ -63,11 +63,17 @@ public class FunnyLexerGenerator {
         return cur;
     }
 
-    static NFA notChar(char exclude) {
+    static NFA notChar(char... excluded) {
         NFAState s = new NFAState(), e = new NFAState();
         for (int c = 0; c < ALPHABET_SIZE; c++) {
-            if (c != alphabetIndex(exclude))
-                s.addTransition(c, e);
+            boolean accept = true;
+            for (char exclude : excluded) {
+                if (c == alphabetIndex(exclude)) {
+                    accept = false;
+                    break;
+                }
+            }
+            if (accept) s.addTransition(c, e);
         }
         return new NFA(s, e);
     }
@@ -142,13 +148,13 @@ public class FunnyLexerGenerator {
         tokens.add(bind(fromString(">"), TokenType.GREATER));
         tokens.add(bind(fromString("="), TokenType.ASSIGN));
 
-        NFA comment = concat(fromString("//"), star(notChar('\n')));
+        NFA comment = concat(fromString("//"), star(notChar('\n', '\r')));
         tokens.add(bind(comment, TokenType.COMMENT));
         NFA ws = plus(union(fromChar(' '), fromChar('\t'), fromChar('\r'), fromChar('\n')));
         tokens.add(bind(ws, TokenType.WS));
 
-        NFA alpha = union(fromRange('a', 'z'), fromRange('A', 'Z'), fromChar('_'));
-        NFA alnum = union(fromRange('a', 'z'), fromRange('A', 'Z'), fromRange('0', '9'), fromChar('_'));
+        NFA alpha = union(fromRange('a', 'z'), fromRange('A', 'Z'));
+        NFA alnum = union(fromRange('a', 'z'), fromRange('A', 'Z'), fromRange('0', '9'));
         tokens.add(bind(concat(alpha, star(alnum)), TokenType.IDENT));
 
         NFA nonzero = concat(fromRange('1', '9'), star(fromRange('0', '9')));
@@ -337,7 +343,18 @@ public class FunnyLexerGenerator {
                     tokens.add(new Token(lastAcceptToken, lexeme, line, col));
                 }
                 for (int k = pos; k <= lastAcceptPos; k++) {
-                    if (input.charAt(k) == '\n') { line++; col = 1; } else col++;
+                    char c = input.charAt(k);
+                    if (c == '\r') {
+                        line++;
+                        col = 1;
+                    } else if (c == '\n') {
+                        if (k == pos || input.charAt(k - 1) != '\r') {
+                            line++;
+                            col = 1;
+                        }
+                    } else {
+                        col++;
+                    }
                 }
                 pos = lastAcceptPos + 1;
             } else {

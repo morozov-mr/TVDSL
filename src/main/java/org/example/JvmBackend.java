@@ -13,13 +13,14 @@ import java.util.Map;
 import static java.lang.constant.ConstantDescs.CD_int;
 import static org.example.Ast.*;
 
-/** Emits the T1 JVM prototype directly from the typed AST. */
+/** Emits a JVM class directly from the typed AST. */
 final class JvmBackend {
     private static final ClassDesc ARRAY = ClassDesc.of("ImmutableIntArray");
     private static final ClassDesc TUPLE = CD_int.arrayType();
     private static final MethodTypeDesc GET = MethodTypeDesc.of(CD_int, CD_int);
     private static final MethodTypeDesc WITH = MethodTypeDesc.of(ARRAY, CD_int, CD_int);
     private static final MethodTypeDesc LENGTH = MethodTypeDesc.of(CD_int);
+    private static final MethodTypeDesc OF = MethodTypeDesc.of(ARRAY, TUPLE);
 
     private final ClassDesc owner;
     private final Map<String, MethodTypeDesc> methods = new LinkedHashMap<>();
@@ -54,7 +55,7 @@ final class JvmBackend {
             for (var result : results) {
                 if (!"int".equals(text(result, "varType")))
                     throw new IllegalArgumentException(result.get("line") + ":" + result.get("col")
-                            + ": JVM ABI T1 поддерживает кортежи результатов типа int");
+                            + ": JVM ABI поддерживает множественный возврат только для результатов типа int");
             }
             resultType = TUPLE;
         }
@@ -90,10 +91,11 @@ final class JvmBackend {
             int parameterCount = children(function, "params").size();
             for (Slot slot : slots.values()) {
                 if (slot.index < parameterCount) continue;
-                if (slot.kind == TypeKind.INT)
+                if (slot.kind == TypeKind.INT) {
                     code.iconst_0();
-                else
-                    code.aconst_null();
+                } else {
+                    code.iconst_0().newarray(TypeKind.INT).invokestatic(ARRAY, "of", OF);
+                }
                 code.storeLocal(slot.kind, slot.index);
             }
 

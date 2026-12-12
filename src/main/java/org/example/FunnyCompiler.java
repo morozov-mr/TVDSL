@@ -3,6 +3,7 @@ package org.example;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -57,20 +58,35 @@ public final class FunnyCompiler {
                 }
             } else if (args.length == 4 && args[0].equals("compile")) {
                 byte[] bytecode = compile(Files.readString(Path.of(args[1])), args[2]);
-                Path output = Files.createDirectories(Path.of(args[3])).resolve(args[2] + ".class");
-                Files.write(output, bytecode);
-                System.out.println(output);
+                System.out.println(writeClass(bytecode, args[2], args[3]));
+            } else if (args.length >= 5 && args[0].equals("run")) {
+                byte[] bytecode = compile(Files.readString(Path.of(args[1])), args[2]);
+                writeClass(bytecode, args[2], args[3]);
+                Object result = FunnyRunner.invoke(args[2], bytecode, args[4],
+                        Arrays.asList(args).subList(5, args.length));
+                System.out.println(FunnyRunner.format(result));
             } else {
                 throw usage();
             }
-        } catch (IllegalArgumentException | IOException error) {
+        } catch (FunnyRunner.ExecutionException error) {
+            Throwable cause = error.getCause();
+            System.err.println(cause.getClass().getSimpleName()
+                    + (cause.getMessage() == null ? "" : ": " + cause.getMessage()));
+            System.exit(2);
+        } catch (IllegalArgumentException | IOException | ReflectiveOperationException error) {
             System.err.println(error.getMessage());
             System.exit(1);
         }
     }
 
+    private static Path writeClass(byte[] bytecode, String className, String outputDirectory) throws IOException {
+        Path output = Files.createDirectories(Path.of(outputDirectory)).resolve(className + ".class");
+        return Files.write(output, bytecode);
+    }
+
     private static IllegalArgumentException usage() {
         return new IllegalArgumentException("FunnyCompiler tokens|ast|ir FILE.funny\n"
-                + "FunnyCompiler compile FILE.funny CLASS_NAME OUTPUT_DIRECTORY");
+                + "FunnyCompiler compile FILE.funny CLASS_NAME OUTPUT_DIRECTORY\n"
+                + "FunnyCompiler run FILE.funny CLASS_NAME OUTPUT_DIRECTORY FUNCTION [INT|[INT,...] ...]");
     }
 }

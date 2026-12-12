@@ -1,0 +1,14 @@
+split(n:int) returns first:int, second:int {
+    first = n / 2;
+    second = n - first;
+}
+
+count(n:int) returns r:int uses i, a, b {
+    a, b = split(n);
+    i = 0;
+    r = 0;
+    while (i < a + b) {
+        if (i >= a) r = r + i;
+        i = i + 1;
+    }
+}

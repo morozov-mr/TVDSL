@@ -118,6 +118,10 @@ public class TypeChecker {
         var targets = children(statement, "targets");
         var value = child(statement, "value");
         if (targets.size() == 1) {
+            if ("ArrayUpdate".equals(text(value, "type"))) {
+                String name = text(targets.getFirst(), "name");
+                scope.computeIfAbsent(name, ignored -> new Symbol(null, false));
+            }
             assign(targets.getFirst(), checkExpression(value, scope), scope);
             return;
         }
@@ -148,6 +152,10 @@ public class TypeChecker {
     private String checkExpression(Map<String, Object> expression, Map<String, Symbol> scope) {
         String type = switch (text(expression, "type")) {
             case "IntLiteral" -> INT;
+            case "BoolLiteral" -> {
+                error(expression, "Логическая константа допустима только в условии или предикате");
+                yield ERROR;
+            }
             case "Variable" -> variableType(expression, scope);
             case "UnaryOp" -> {
                 checkType(child(expression, "operand"), INT, scope);

@@ -1,0 +1,32 @@
+minmax(a:int[]) requires length(a) > 0 returns mn:int, mx:int uses i {
+    mn = a[0];
+    mx = a[0];
+    i = 1;
+    while (i < length(a)) {
+        if (a[i] < mn) mn = a[i];
+        if (a[i] > mx) mx = a[i];
+        i = i + 1;
+    }
+}
+
+fact(n:int) requires n >= 0 returns r:int {
+    if (n == 0) r = 1;
+    else r = n * fact(n - 1);
+}
+
+demo(a:int[]) requires length(a) > 0 returns r:int uses b, mn, mx {
+    b = a;
+    mn, mx = minmax(b);
+    b[0] = mn;
+    b[length(b) - 1] = mx;
+    r = fact(length(b)) + b[0] + b[length(b) - 1];
+}
+
+growarray() returns a:int[] {
+    a[0] = 42;
+    a[3] = 17;
+}
+
+divide(x:int, y:int) returns r:int {
+    r = x / y;
+}

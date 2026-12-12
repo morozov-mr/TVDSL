@@ -1,123 +1,146 @@
-# TVDSL — компилятор Funny для JVM
+# Funny → JVM
 
-Учебный проект по курсу TVDSL. В репозитории представлены контрольные точки T0 и T1, регрессии HW4 и отчёт HW5.
+Компилятор учебного языка **Funny** в JVM-байткод и материалы курса [«Трансляция и верификация предметно-ориентированных языков»](https://github.com/nsu-fit/TVDSL). Репозиторий содержит домашние работы HW1–HW6, контрольные точки T0/T1 и финальную часть учебного проекта.
+
+Компилятор написан на Java без внешних кодогенерационных зависимостей. Для массивов используется предоставленный курсом `ImmutableIntArray`.
+
+## Быстрый старт
+
+Требуется **JDK 26**: генератор использует стандартный Class-File API. Для запуска скриптов нужен PowerShell. Рантайм уже находится в `lib/funny-runtime.jar`.
+
+Полная сборка и проверка:
+
+```powershell
+./verify-project.ps1
+# Если JAVA_HOME/PATH указывают на другую версию JDK:
+./verify-project.ps1 -Jdk 'C:/path/to/jdk-26'
+```
+
+Запуск демонстрационной Funny-программы одной командой:
+
+```powershell
+./run-funny.ps1 -Jdk 'C:/path/to/jdk-26' `
+  examples/FinalDemo.funny FinalDemo demo '[5,1,9]'
+# 16
+```
+
+Скрипт компилирует исходник, сохраняет `target/funny-run/FinalDemo.class` и вызывает функцию `demo` с массивом `[5,1,9]`.
+
+Если JDK 26 уже выбран через `JAVA_HOME` или `PATH`, параметр `-Jdk` можно опустить.
+
+## Команды компилятора
+
+После `./verify-project.ps1` классы компилятора находятся в `target/project-check`:
+
+```powershell
+$cp = 'target/project-check;lib/funny-runtime.jar'
+
+java -cp $cp org.example.FunnyCompiler tokens examples/FinalDemo.funny
+java -cp $cp org.example.FunnyCompiler ast examples/FinalDemo.funny
+java -cp $cp org.example.FunnyCompiler ir examples/FinalDemo.funny
+java -cp $cp org.example.FunnyCompiler compile `
+  examples/FinalDemo.funny FinalDemo target/demo
+```
+
+- `tokens` — токены с координатами;
+- `ast` — типизированный AST в JSON;
+- `ir` — оптимизированный TAC и CFG в DOT;
+- `compile FILE CLASS OUTPUT_DIR` — генерация `OUTPUT_DIR/CLASS.class`.
+
+### Компиляция и запуск
+
+```text
+FunnyCompiler run FILE.funny CLASS_NAME OUTPUT_DIR FUNCTION [ARG ...]
+```
+
+Целый аргумент задаётся числом, массив — как `[1,2,3]` или `[]`.
+
+```powershell
+java -Xverify:all -cp $cp org.example.FunnyCompiler run `
+  examples/FinalDemo.funny FinalDemo target/demo demo '[5,1,9]'
+# 16
+
+java -Xverify:all -cp $cp org.example.FunnyCompiler run `
+  examples/FinalDemo.funny FinalDemo target/demo minmax '[4,2,9]'
+# [2, 9]
+
+java -Xverify:all -cp $cp org.example.FunnyCompiler run `
+  examples/FinalDemo.funny FinalDemo target/demo growarray
+# [42, 0, 0, 17]
+```
+
+Команда `run` также сохраняет `.class` в указанный каталог. Коды завершения: `0` — успех, `1` — ошибка компиляции/CLI, `2` — исключение вызванной Funny-функции. При коде `2` исходное JVM-исключение печатается в `stderr`.
+
+Для вызова сгенерированного класса из собственного Java-кода добавьте его каталог и `lib/funny-runtime.jar` в classpath. В Linux/macOS разделитель classpath — `:`, в Windows — `;`.
+
+## Поддерживаемый язык
+
+- целые `int` и массивы `int[]`;
+- арифметика, сравнения, логические условия, унарный минус;
+- присваивания, блоки, `if`/`else`, `while`;
+- функции, прямые/вложенные/рекурсивные вызовы;
+- множественный возврат целых через JVM `int[]` и кортежное присваивание;
+- `length(a)`, чтение `a[i]`, функциональное обновление `a[i] = v`;
+- пустая инициализация всех локальных и возвращаемых массивов;
+- вывод типов локальных переменных;
+- позиционные ошибки лексики, синтаксиса, имён, типов, сигнатур и read-only параметров;
+- разбор и статическая типизация `requires`, `ensures`, `invariant`, формул, кванторов, `assert`/`assume`.
+
+Один модуль порождает один `public final` класс. Каждая функция экспортируется как `public static` метод с исходным именем. Массивы представлены как `ImmutableIntArray`; обновление использует `with`, поэтому прежнее значение и исходный аргумент не изменяются.
+
+### Границы текущей версии
+
+- В множественном возврате поддерживаются только элементы `int`: обязательный ABI использует JVM `int[]`. Одиночный результат `int[]` поддерживается.
+- JVM-бэкенд строится из типизированного AST. IR/CFG и оптимизации доступны отдельно через `ir`, но не применяются к итоговому классу.
+- Контракты и инварианты проверяются синтаксически и по типам, но не доказываются. Runtime `assert/assume` и VC/SMT — нереализованные бонусные возможности.
+- Деление на ноль и ошибки индексов делегируются JVM и `ImmutableIntArray`.
+
+Подробности ABI, copy-on-write, исключений и тестов — в [финальном отчёте](ReportFIN.md).
+
+## Тестирование
+
+`verify-project.ps1` запускает:
+
+| Набор | Назначение |
+|---|---|
+| `ProjectRegression` | регрессии T0/T1: токены, AST, типы и JVM |
+| `FinalRegression` | FIN: массивы, кортежи, рекурсия, CLI, диагностики и runtime-исключения |
+| `HW6Regression` | 598 исполнительных проверок постусловий HW6 |
+| `Main` | регрессии HW4: IR и эквивалентность до/после оптимизаций |
+| CLI-проверки | запись `.class`, аргументы-массивы, результаты и код ошибки `2` |
+
+Все JVM-проверки выполняются с `-Xverify:all`.
+
+Отдельный запуск HW6:
+
+```powershell
+./hw6/verify.ps1 -Jdk 'C:/path/to/jdk-26'
+# HW6 execution checks passed: 598 cases.
+```
+
+Отдельная модель HW5 на NuSMV описана в [`hw5/README.md`](hw5/README.md).
 
 ## Структура репозитория
 
-| Файлы в корне | Назначение |
-|---|---|
-| `FunnyLexerGenerator.java`, `FunnyParser.java`, `Ast.java`, `TypeChecker.java` | Лексер, парсер, AST и проверка типов |
-| `IR.java`, `IRGenerator.java`, `CFG.java`, `Optimizer.java` | Трёхадресный IR, граф потока управления и оптимизации |
-| `Liveness.java`, `GraphColoring.java`, `IRInterpreter.java`, `Main.java` | Анализ живости, граф конфликтов, интерпретация IR и регрессии HW4 |
-| `FunnyCompiler.java`, `JvmBackend.java` | CLI и генерация JVM-байткода через Class-File API |
-| [ReportHW5.md](ReportHW5.md) | Свойства LTL/CTL, ручная проверка и контрпример NuSMV |
-
-## Сборка и тесты
-
-Требуется **JDK 26**. Выполните из корня репозитория:
-
-```sh
-javac -encoding UTF-8 -d out *.java
-java -cp out org.example.Main
-```
-
-`Main` сверяет ожидаемые результаты и исключения до и после оптимизации. Регрессии проверяют в том числе распаковку кортежа и сохранение деления на ноль после DCE. Ошибка проверки завершает процесс с ненулевым кодом.
-
-## T0 и T1
-
-| Команда | Результат |
-|---|---|
-| `java -cp out org.example.FunnyCompiler tokens FILE.funny` | Токены с координатами |
-| `java -cp out org.example.FunnyCompiler ast FILE.funny` | Типизированное AST в JSON |
-| `java -cp out org.example.FunnyCompiler ir FILE.funny` | Оптимизированный IR и CFG в формате DOT |
-| `java -cp out org.example.FunnyCompiler compile FILE.funny CLASS_NAME out` | JVM-класс `out/CLASS_NAME.class` |
-
-В AST обновление `a[i] = v` представлено как присваивание `a` результата `ArrayUpdate(a, i, v)`. Проверка типов выводит типы локальных переменных, запрещает запись в параметры и проверяет сигнатуры вызовов и арность кортежей.
-
-Бэкенд генерирует один открытый финальный класс на модуль и открытый статический метод на функцию. Целые отображаются в JVM `int`, кортежи целых — в `int[]` в порядке `returns`. Один результат-массив отображается в `ImmutableIntArray`. Для запуска сгенерированных методов, работающих с массивами, добавьте [официальный funny-runtime.jar](https://github.com/nsu-fit/TVDSL/blob/main/project/runtime/funny-runtime.jar) в classpath. Кортежи с массивами в прототипе отклоняются с диагностикой. Предикаты и контракты проверяются статически, а проверки аннотаций времени выполнения в байткод не добавляются.
-
-### Пример запуска на JVM
-
-Сохраните как `Demo.funny`:
-
 ```text
-pair() returns a:int, b:int { a = 1; b = 2; }
-
-value() returns r:int uses x, y {
-    x, y = pair();
-    r = x + y;
-}
+src/main/java/org/example/   лексер, парсер, типы, IR, JVM-бэкенд и CLI
+src/test/java/org/example/   standalone regression-тесты
+examples/                    примеры Funny и Java-вызова
+hw5/                         модель и проверка temporal properties
+hw6/                         четыре специфицированные функции и их проверка
+lib/                         funny-runtime.jar и лицензия
+run-funny.ps1                сборка, компиляция и запуск одной команды
+verify-project.ps1           полный регрессионный прогон
+ReportHW6.md                  wp, инварианты, варианты и доказательства
+ReportFIN.md                  архитектура, ABI, рантайм и тестирование FIN
 ```
 
-Сохраните как `RunDemo.java`:
+## Отчёты и спецификации
 
-```java
-class RunDemo {
-    public static void main(String[] args) {
-        System.out.println(Demo.value());
-    }
-}
-```
+- [HW6 — логика Хоара и слабейшие предусловия](ReportHW6.md)
+- [FIN — компилятор Funny в JVM-байткод](ReportFIN.md)
+- [HW5 — проверка протокола «запрос — ответ»](hw5/README.md)
+- [Спецификация Funny](https://github.com/nsu-fit/TVDSL/blob/main/funny.ru.md)
+- [Требования учебного проекта](https://github.com/nsu-fit/TVDSL/blob/main/project/project_spec.md)
 
-```sh
-java -cp out org.example.FunnyCompiler compile Demo.funny Demo out
-java -Xverify:all -cp out RunDemo.java
-```
-
-Ожидаемый вывод — `3`.
-
-### Настройки оптимизатора
-
-Все четыре флага по умолчанию включены.
-
-| Флаг | Проход |
-|---|---|
-| `constantPropagation` | Локальное распространение и свёртка констант |
-| `algebraicSimplify` | Алгебраические упрощения с использованием известных констант |
-| `deadCodeElimination` | Удаление неиспользуемых временных инструкций |
-| `cse` | Локальное устранение общих подвыражений |
-
-```java
-Optimizer optimizer = new Optimizer();
-optimizer.constantPropagation = true;
-optimizer.algebraicSimplify = true;
-optimizer.deadCodeElimination = true;
-optimizer.cse = false;
-optimizer.optimize(program, CFG.build(program));
-```
-
-DCE сохраняет потенциально аварийные операции. Например, после упрощения `(1 / z) * 0` само деление всё ещё выполняется и при `z = 0` выбрасывает `ArithmeticException`.
-
-## HW5 — протокол «запрос — ответ»
-
-[Отчёт HW5](ReportHW5.md) содержит результаты пяти проверок и разбор бесконечной трассы без ответа. Для воспроизведения сохраните следующую модель как `request-reply.smv` и запустите её в [NuSMV](https://nusmv.fbk.eu/downloads.html).
-
-```smv
-MODULE main
-FROZENVAR
-  allow_wait : boolean;
-VAR
-  phase : {idle, request, ack, error};
-ASSIGN
-  init(phase) := idle;
-  next(phase) := case
-    phase = idle                 : request;
-    phase = request & allow_wait : {request, ack};
-    phase = request              : ack;
-    phase = ack                  : idle;
-    TRUE                         : error;
-  esac;
-
-INIT allow_wait = TRUE;
-LTLSPEC NAME no_error := G (phase != error);
-LTLSPEC NAME starts_with_request := G ((phase = idle) -> X (phase = request));
-LTLSPEC NAME ack_resets := G ((phase = ack) -> X (phase = idle));
-LTLSPEC NAME eventual_ack := G ((phase = request) -> F (phase = ack));
-CTLSPEC NAME ack_possible := AG ((phase = request) -> EF (phase = ack));
-```
-
-```sh
-NuSMV request-reply.smv
-```
-
-При `INIT allow_wait = TRUE` NuSMV находит контрпример к `eventual_ack`. Замените `TRUE` на `FALSE` в строке `INIT` и повторите запуск. В исправленной модели выполняются все пять свойств.
+Библиотека `funny-runtime.jar` предоставлена курсом TVDSL и распространяется по лицензии [MIT](lib/TVDSL-LICENSE).

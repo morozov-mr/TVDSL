@@ -1,0 +1,47 @@
+max(a:int, b:int) returns r:int
+    ensures (r == a or r == b) and r >= a and r >= b
+{
+    if (a >= b) r = a;
+    else r = b;
+}
+
+sum(n:int) requires n >= 0 returns r:int
+    ensures 2 * r == n * (n - 1)
+    uses i
+{
+    i = 0;
+    r = 0;
+    while (i < n)
+        invariant 0 <= i and i <= n and 2 * r == i * (i - 1)
+    {
+        r = r + i;
+        i = i + 1;
+    }
+}
+
+multiply(a:int, b:int) requires b >= 0 returns r:int
+    ensures r == a * b
+    uses i
+{
+    i = 0;
+    r = 0;
+    while (i < b)
+        invariant 0 <= i and i <= b and r == a * i
+    {
+        r = r + a;
+        i = i + 1;
+    }
+}
+
+divmod(a:int, b:int) requires a >= 0 and b > 0 returns q:int, r:int
+    ensures a == q * b + r and 0 <= r and r < b
+{
+    q = 0;
+    r = a;
+    while (r >= b)
+        invariant a == q * b + r and r >= 0
+    {
+        q = q + 1;
+        r = r - b;
+    }
+}
