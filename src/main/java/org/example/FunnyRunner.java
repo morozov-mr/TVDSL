@@ -1,11 +1,13 @@
 package org.example;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /** Loads a generated module and invokes one exported Funny function. */
@@ -20,10 +22,16 @@ final class FunnyRunner {
 
     static Object invoke(String className, byte[] bytecode, String functionName, List<String> arguments)
             throws ReflectiveOperationException, ExecutionException {
+        return invoke(className, Map.of(className, bytecode), functionName, arguments);
+    }
+
+    static Object invoke(String className, Map<String, byte[]> classes, String functionName, List<String> arguments)
+            throws ReflectiveOperationException, ExecutionException {
         ClassLoader loader = new ClassLoader(FunnyRunner.class.getClassLoader()) {
             @Override
             protected Class<?> findClass(String name) throws ClassNotFoundException {
-                if (className.equals(name)) return defineClass(name, bytecode, 0, bytecode.length);
+                byte[] bytecode = classes.get(name);
+                if (bytecode != null) return defineClass(name, bytecode, 0, bytecode.length);
                 return super.findClass(name);
             }
         };
@@ -61,6 +69,12 @@ final class FunnyRunner {
             List<String> elements = new ArrayList<>(length);
             for (int i = 0; i < length; i++) elements.add(get.invoke(value, i).toString());
             return "[" + String.join(", ", elements) + "]";
+        }
+        if (value != null && Modifier.isPublic(value.getClass().getModifiers())
+                && value.getClass().getFields().length > 0) {
+            List<String> fields = new ArrayList<>();
+            for (Field field : value.getClass().getFields()) fields.add(format(field.get(value)));
+            return "[" + String.join(", ", fields) + "]";
         }
         throw new IllegalArgumentException("Неподдерживаемый результат JVM: " + value);
     }

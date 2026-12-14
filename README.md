@@ -47,6 +47,21 @@ java -cp $cp org.example.FunnyCompiler compile `
 - `ir` — оптимизированный TAC и CFG в DOT;
 - `compile FILE CLASS OUTPUT_DIR` — генерация `OUTPUT_DIR/CLASS.class`.
 
+Бонусные флаги для `compile` и `run` (перед именем файла):
+
+- `--runtime-asserts` — вставляет в байт-код проверки `assert`/`assume`; нарушение бросает `AssertionError`;
+- `--record-results` — множественный возврат выдаётся POJO-классом `CLASS$FUNCTION` вместо `int[]`.
+
+```powershell
+java -cp $cp org.example.FunnyCompiler run --runtime-asserts `
+  examples/RuntimeChecks.funny RuntimeChecks target/bonus checked 3
+# AssertionError: assert нарушен на 3:5  (код 2)
+
+java -cp $cp org.example.FunnyCompiler run --record-results `
+  examples/RecordResults.funny RecordResults target/bonus report 9 2
+# [2, 9, [2, 9]]
+```
+
 ### Компиляция и запуск
 
 ```text
@@ -92,7 +107,11 @@ java -Xverify:all -cp $cp org.example.FunnyCompiler run `
 
 - В множественном возврате поддерживаются только элементы `int`: обязательный ABI использует JVM `int[]`. Одиночный результат `int[]` поддерживается.
 - JVM-бэкенд строится из типизированного AST. IR/CFG и оптимизации доступны отдельно через `ir`, но не применяются к итоговому классу.
-- Контракты и инварианты проверяются синтаксически и по типам, но не доказываются. Runtime `assert/assume` и VC/SMT — нереализованные бонусные возможности.
+- Контракты и инварианты проверяются синтаксически и по типам, но не доказываются. VC/SMT и translation validation не реализованы.
+- Runtime `assert/assume` доступны только с флагом `--runtime-asserts` и не поддерживают кванторы и ссылки на формулы (диагностика с позицией).
+- POJO-результаты (`--record-results`) — дополнительный режим; по умолчанию действует ABI `int[]`.
+
+Реализованные бонусы описаны в [отчёте по бонусам](ReportBonus.md).
 - Деление на ноль и ошибки индексов делегируются JVM и `ImmutableIntArray`.
 
 Подробности ABI, copy-on-write, исключений и тестов — в [финальном отчёте](ReportFIN.md).

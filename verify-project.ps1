@@ -57,5 +57,33 @@ if ($compileError -notmatch '\d+:\d+') { throw 'CLI invalid source: positioned d
 if ($compileError -match 'IllegalStateException') { throw 'CLI invalid source: internal stack trace was reported' }
 Write-Host 'FIN CLI checks passed: class emission, arguments/results, runtime exception, compile diagnostic.'
 
+& $java -Xverify:all -cp $classpath org.example.BonusRegression (Join-Path $PSScriptRoot 'examples')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$checks = Join-Path $PSScriptRoot 'examples/RuntimeChecks.funny'
+$records = Join-Path $PSScriptRoot 'examples/RecordResults.funny'
+$bonusOutput = Join-Path $cliOutput 'bonus'
+$assertLog = Join-Path $cliOutput 'assert-error.log'
+$ErrorActionPreference = 'Continue'
+& $java -cp $classpath org.example.FunnyCompiler run --runtime-asserts `
+    $checks RuntimeChecks $bonusOutput checked 3 2> $assertLog
+$assertExitCode = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($assertExitCode -ne 2) { throw "CLI --runtime-asserts: expected exit code 2, got $assertExitCode" }
+if (-not (Select-String -Path $assertLog -Pattern 'AssertionError' -Quiet)) {
+    throw 'CLI --runtime-asserts: AssertionError was not reported'
+}
+$checkedPlain = & $java -cp $classpath org.example.FunnyCompiler run `
+    $checks RuntimeChecks $bonusOutput checked 3
+if ($checkedPlain -ne '4') { throw "CLI without --runtime-asserts: expected 4, got $checkedPlain" }
+
+$report = & $java -cp $classpath org.example.FunnyCompiler run --record-results `
+    $records RecordResults $bonusOutput report 9 2
+if ($report -ne '[2, 9, [2, 9]]') { throw "CLI --record-results: expected [2, 9, [2, 9]], got $report" }
+if (-not (Test-Path (Join-Path $bonusOutput 'RecordResults$report.class'))) {
+    throw 'CLI --record-results did not emit the result class'
+}
+Write-Host 'Bonus CLI checks passed: --runtime-asserts and --record-results.'
+
 & $java -Xverify:all -cp $classpath org.example.Main
 exit $LASTEXITCODE

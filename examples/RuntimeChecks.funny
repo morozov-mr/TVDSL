@@ -1,0 +1,13 @@
+checked(x:int) returns r:int {
+    r = x + 1;
+    assert r > 10;
+}
+
+assumed(x:int) returns r:int {
+    r = x + 1;
+    assume r != 2;
+}
+
+order(a:int, b:int) returns lo:int, hi:int {
+    if (a < b) { lo = a; hi = b; } else { lo = b; hi = a; }
+}

@@ -1,0 +1,13 @@
+order(a:int, b:int) returns lo:int, hi:int {
+    if (a < b) { lo = a; hi = b; } else { lo = b; hi = a; }
+}
+
+split(a:int) returns x:int, y:int, z:int {
+    x = a; y = a + 1; z = a + 2;
+}
+
+report(a:int, b:int) returns lo:int, hi:int, log:int[] {
+    lo, hi = order(a, b);
+    log[0] = lo;
+    log[1] = hi;
+}

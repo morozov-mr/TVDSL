@@ -6,9 +6,12 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public final class FunnyCompiler {
     private static final FunnyLexerGenerator.DFAState LEXER = FunnyLexerGenerator.buildMinimizedDFA();
+    private static final Set<String> FLAGS = Set.of("--runtime-asserts", "--record-results");
 
     private FunnyCompiler() {}
 
@@ -31,7 +34,12 @@ public final class FunnyCompiler {
     }
 
     public static byte[] compile(String source, String className) {
-        return new JvmBackend(className).emit(analyze(source));
+        return compile(source, className, JvmBackend.Options.DEFAULT).get(className);
+    }
+
+    /** Returns class bytes by binary name; record classes for --record-results come with the module class. */
+    public static Map<String, byte[]> compile(String source, String className, JvmBackend.Options options) {
+        return new JvmBackend(className, options).emit(analyze(source));
     }
 
     private static void failOnErrors(List<String> errors) {
@@ -41,9 +49,16 @@ public final class FunnyCompiler {
 
     public static void main(String[] args) {
         try {
-            if (args.length == 2) {
-                String source = Files.readString(Path.of(args[1]));
-                switch (args[0]) {
+            Set<String> flags = Arrays.stream(args).filter(arg -> arg.startsWith("--"))
+                    .collect(Collectors.toSet());
+            if (!FLAGS.containsAll(flags)) throw usage();
+            String[] positional = Arrays.stream(args).filter(arg -> !arg.startsWith("--")).toArray(String[]::new);
+            var options = new JvmBackend.Options(flags.contains("--runtime-asserts"),
+                    flags.contains("--record-results"));
+
+            if (positional.length == 2) {
+                String source = Files.readString(Path.of(positional[1]));
+                switch (positional[0]) {
                     case "tokens" -> tokens(source).forEach(System.out::println);
                     case "ast" -> System.out.println(FunnyParser.toJson(analyze(source)));
                     case "ir" -> {
@@ -56,14 +71,14 @@ public final class FunnyCompiler {
                     }
                     default -> throw usage();
                 }
-            } else if (args.length == 4 && args[0].equals("compile")) {
-                byte[] bytecode = compile(Files.readString(Path.of(args[1])), args[2]);
-                System.out.println(writeClass(bytecode, args[2], args[3]));
-            } else if (args.length >= 5 && args[0].equals("run")) {
-                byte[] bytecode = compile(Files.readString(Path.of(args[1])), args[2]);
-                writeClass(bytecode, args[2], args[3]);
-                Object result = FunnyRunner.invoke(args[2], bytecode, args[4],
-                        Arrays.asList(args).subList(5, args.length));
+            } else if (positional.length == 4 && positional[0].equals("compile")) {
+                var classes = compile(Files.readString(Path.of(positional[1])), positional[2], options);
+                System.out.println(writeClasses(classes, positional[3]));
+            } else if (positional.length >= 5 && positional[0].equals("run")) {
+                var classes = compile(Files.readString(Path.of(positional[1])), positional[2], options);
+                writeClasses(classes, positional[3]);
+                Object result = FunnyRunner.invoke(positional[2], classes, positional[4],
+                        Arrays.asList(positional).subList(5, positional.length));
                 System.out.println(FunnyRunner.format(result));
             } else {
                 throw usage();
@@ -79,14 +94,19 @@ public final class FunnyCompiler {
         }
     }
 
-    private static Path writeClass(byte[] bytecode, String className, String outputDirectory) throws IOException {
-        Path output = Files.createDirectories(Path.of(outputDirectory)).resolve(className + ".class");
-        return Files.write(output, bytecode);
+    private static Path writeClasses(Map<String, byte[]> classes, String outputDirectory) throws IOException {
+        Path directory = Files.createDirectories(Path.of(outputDirectory));
+        Path main = null;
+        for (var entry : classes.entrySet()) {
+            Path output = Files.write(directory.resolve(entry.getKey() + ".class"), entry.getValue());
+            if (main == null) main = output;
+        }
+        return main;
     }
 
     private static IllegalArgumentException usage() {
         return new IllegalArgumentException("FunnyCompiler tokens|ast|ir FILE.funny\n"
-                + "FunnyCompiler compile FILE.funny CLASS_NAME OUTPUT_DIRECTORY\n"
-                + "FunnyCompiler run FILE.funny CLASS_NAME OUTPUT_DIRECTORY FUNCTION [INT|[INT,...] ...]");
+                + "FunnyCompiler compile [--runtime-asserts] [--record-results] FILE.funny CLASS_NAME OUTPUT_DIRECTORY\n"
+                + "FunnyCompiler run [--runtime-asserts] [--record-results] FILE.funny CLASS_NAME OUTPUT_DIRECTORY FUNCTION [INT|[INT,...] ...]");
     }
 }
